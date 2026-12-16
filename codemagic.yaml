@@ -1,0 +1,52 @@
+workflows:
+  ios_unsigned:
+    name: iOS unsigned .ipa
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    scripts:
+      - name: Set Node
+        script: |
+          export NODE_VERSION=$(cat .nvmrc 2>/dev/null || echo 22.11.0)
+          echo "Using Node $NODE_VERSION"
+
+      - name: Install npm packages
+        script: npm ci || npm install
+
+      - name: Generate native iOS project
+        script: npx expo prebuild -p ios --no-install
+
+      - name: Install CocoaPods dependencies
+        script: |
+          cd ios
+          pod install --repo-update || pod install
+          cd ..
+
+      - name: Compile app (no code signing)
+        script: |
+          set -o pipefail
+          xcodebuild \
+            -workspace ios/WiFiPriz.xcworkspace \
+            -scheme WiFiPriz \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios/build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            ENABLE_BITCODE=NO \
+            build
+
+      - name: Package .ipa
+        script: |
+          set -e
+          APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)
+          echo "APP_PATH=$APP_PATH"
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          (cd Payload && zip -qry "../wifi-priz.ipa" .)
+          ls -la wifi-priz.ipa
+
+    artifacts:
+      - path: wifi-priz.ipa
+        type: file
