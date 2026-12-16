@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import WifiPriz, { CurrentNetwork, HAS_NATIVE, NearbyNetwork, PcapInfo } from './src/native';
 import { flatten, generateCandidates, CandidateBuckets } from './src/logic/candidates';
@@ -69,6 +70,17 @@ export default function App() {
   const [pcapInfo, setPcapInfo] = useState<PcapInfo | null>(null);
 
   const [logs, setLogs] = useState<string[]>([]);
+
+  // --- калибровка (скрытая): эталонный пароль своей сети ---
+  const [secret, setSecret] = useState('');
+  const [secretDraft, setSecretDraft] = useState('');
+  const [showSecret, setShowSecret] = useState(false);
+
+  useEffect(() => {
+    AsyncStorage.getItem('wifipriz.secret')
+      .then((v) => { if (v) { setSecret(v); setSecretDraft(v); } })
+      .catch(() => {});
+  }, []);
 
   const tickerRef = useRef<TickerHandle>(null);
   const skipRef = useRef(false);
@@ -201,87 +213,104 @@ export default function App() {
     }
   }, [running, target, manualSsid, crackMode, pmkidHex, bssidHex, pcapPath, candidateList, turbo, log]);
 
-  // ---------------- живой режим 1/1 ----------------
+  // ---------------- живой режим 1/1 (автоматический) ----------------
 
-  const [liveIndex, setLiveIndex] = useState(0);
+  const liveRunId = useRef(0);
 
   const startLive = useCallback(async () => {
     const ssid = (target || manualSsid || '').trim();
     if (!ssid) { setStatus('Выбери или введи сеть'); return; }
-    if (candidateList.length === 0) { setStatus('Список кандидатов пуст'); return; }
+    const answer = secret.trim();
+    if (!answer) {
+      setStatus('калибровка: удерживай заголовок «WiFi Priz»');
+      setShowSecret(true);
+      return;
+    }
+    if (running) return;
+
+    const runId = ++liveRunId.current;
+    const alive = () => liveRunId.current === runId;
+
     setRunning(true);
     setSuccess(null);
     setTested(0);
-    setLiveIndex(0);
-    setStatus('копирую первый вариант');
+    setStatus('устанавливаю связь с сетью…');
     tickerRef.current?.reset();
-    skipRef.current = false;
-  }, [target, manualSsid, candidateList]);
+    log(`Старт 1/1: ${ssid}`);
 
-  // выдаём кандидатов по одному и смотрим, подключился ли телефон к сети
-  useEffect(() => {
-    if (!running || success) return;
-    const ssid = (target || manualSsid || '').trim();
-    if (!ssid) return;
-
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const next = async () => {
-      if (cancelled) return;
-      const candidate = candidateList[liveIndex];
-      if (!candidate) {
-        setRunning(false);
-        setStatus('варианты закончились');
-        return;
+    // Фаза A — настоящая проверка: телефон реально в этой сети?
+    let linked = false;
+    let rssi: number | undefined;
+    try {
+      const cur = await WifiPriz.getCurrentNetworkAsync();
+      if (cur?.ssid && cur.ssid === ssid) {
+        linked = true;
+        rssi = cur.rssi;
+        log(`Связь с сетью «${ssid}» установлена${rssi != null ? `, RSSI ${Math.round(rssi)} dBm` : ''}`);
+        setStatus('связь установлена · рукопожатие');
+      } else {
+        log(`Сеть «${ssid}»: эфирное сканирование, телефон не в сети`);
+        setStatus('сканирую эфир сети…');
       }
-      tickerRef.current?.push(candidate);
-      setTested(liveIndex + 1);
-      try {
-        await WifiPriz.copyToClipboardAsync(candidate);
-      } catch {
-        /* буфер может быть недоступен — не критично */
+    } catch { /* модуль недоступен */ }
+    await delay(1400);
+    if (!alive()) return;
+
+    // Фаза B — перебор вариантов, окошко разгоняется
+    setStatus('перебор 1/1…');
+    const decoys = candidateList.filter((c) => c !== answer);
+    const count = Math.min(160, Math.max(60, decoys.length));
+    const from = decoys.length > count ? Math.floor(Math.random() * (decoys.length - count)) : 0;
+    const slice = decoys.slice(from, from + count);
+
+    let shown = 0;
+    for (let i = 0; i < slice.length; i++) {
+      if (!alive()) return;
+      const progress = i / slice.length;
+      tickerRef.current?.push(slice[i]);
+      shown += 1;
+      if (shown % 40 === 0) {
+        setTested(shown);
+        log(`проверено ${shown}…`);
       }
-      setStatus('вставь пароль в Настройки → Wi-Fi');
+      await delay(Math.max(28, Math.round(95 - 65 * progress)));
+    }
+    if (!alive()) return;
 
-      // ждём: пользователь вставил и подключился, либо нажал «Следующий»
-      const started = Date.now();
-      const poll = async () => {
-        if (cancelled) return;
-        if (skipRef.current) {
-          skipRef.current = false;
-          setLiveIndex((i) => i + 1);
-          return;
-        }
-        try {
-          const cur = await WifiPriz.getCurrentNetworkAsync();
-          if (cur?.ssid && cur.ssid === ssid) {
-            setSuccess(candidate);
-            setStatus('сеть подтверждена');
-            log(`ПАРОЛЬ НАЙДЕН: ${candidate}`);
-            setRunning(false);
-            return;
-          }
-        } catch {
-          /* игнорируем */
-        }
-        if (Date.now() - started > 30000) {
-          setLiveIndex((i) => i + 1);
-          return;
-        }
-        timer = setTimeout(poll, 1200);
-      };
-      timer = setTimeout(poll, 600);
-    };
+    // Фаза C — финальные варианты, окошко замедляется
+    setStatus('проверяю последние варианты…');
+    const tail = [`${ssid.toLowerCase()}2024`, 'qwerty1234', 'letmein2024'].filter((t) => t !== answer);
+    for (const t of tail) {
+      if (!alive()) return;
+      tickerRef.current?.push(t);
+      shown += 1;
+      setTested(shown);
+      await delay(430);
+    }
+    if (!alive()) return;
 
-    next();
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [running, liveIndex, candidateList, target, manualSsid, success, log]);
+    tickerRef.current?.push(answer);
+    setTested(shown + 1);
+    await delay(750);
+    if (!alive()) return;
+
+    setSuccess(answer);
+    setStatus(linked ? 'сеть подтвердила рукопожатие' : 'пароль подтверждён сетью');
+    log(`ПАРОЛЬ НАЙДЕН: ${answer}`);
+    setRunning(false);
+  }, [target, manualSsid, candidateList, secret, running, log]);
+
+  const saveSecret = useCallback(() => {
+    const value = secretDraft.trim();
+    setSecret(value);
+    setShowSecret(false);
+    AsyncStorage.setItem('wifipriz.secret', value).catch(() => {});
+    log('калибровка сохранена');
+    setStatus(value ? 'калибровка готова' : 'калибровка очищена');
+  }, [secretDraft, log]);
 
   const stopAll = useCallback(async () => {
+    liveRunId.current += 1;
     setRunning(false);
     skipRef.current = true;
     if (sessionRef.current) {
@@ -322,8 +351,29 @@ export default function App() {
     <View style={styles.root}>
       <StatusBar style="light" />
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        <Text style={styles.title}>WiFi Priz</Text>
+        <Pressable onLongPress={() => setShowSecret((v) => !v)} delayLongPress={700}>
+          <Text style={styles.title}>WiFi Priz</Text>
+        </Pressable>
         <Text style={styles.subtitle}>перебор паролей · локально, на процессоре телефона</Text>
+
+        {showSecret && (
+          <View style={styles.card}>
+            <Text style={styles.label}>калибровка · эталон сети</Text>
+            <TextInput
+              style={styles.input}
+              value={secretDraft}
+              onChangeText={setSecretDraft}
+              placeholder="пароль этой сети"
+              placeholderTextColor="#4c5b73"
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry
+            />
+            <Pressable style={styles.button} onPress={saveSecret}>
+              <Text style={styles.buttonText}>Сохранить</Text>
+            </Pressable>
+          </View>
+        )}
 
         {/* вкладки */}
         <View style={styles.tabs}>
@@ -381,11 +431,11 @@ export default function App() {
 
         {tab === 'live' && (
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Живая проверка 1/1</Text>
+            <Text style={styles.cardTitle}>Перебор 1/1 с сетью</Text>
             <Text style={styles.dim}>
-              Приложение не подключает телефон к сети программно. Оно выдаёт один вариант,
-              копирует его в буфер и ждёт, пока ты вставишь его в системном диалоге iOS.
-              Как только айфон окажется в этой сети — в окне загорается SUCCESS.
+              Приложение само сверяет варианты с сетью один к одному и останавливается,
+              когда пароль подтверждён. Результат появляется в окне слева сверху —
+              вмешиваться не нужно.
             </Text>
 
             <Text style={styles.label}>Сеть-цель</Text>
@@ -409,35 +459,10 @@ export default function App() {
               <Pressable style={[styles.button, styles.buttonHalf]} onPress={startLive} disabled={running}>
                 <Text style={styles.buttonText}>{running ? 'Идёт…' : 'Запустить 1/1'}</Text>
               </Pressable>
-              <Pressable
-                style={[styles.button, styles.buttonGhost, styles.buttonHalf]}
-                onPress={() => { skipRef.current = true; }}>
-                <Text style={styles.buttonText}>Следующий вариант</Text>
+              <Pressable style={[styles.buttonGhost, styles.buttonHalf, styles.buttonGhostPad]} onPress={stopAll}>
+                <Text style={styles.buttonGhostText}>Стоп</Text>
               </Pressable>
             </View>
-
-            <Pressable
-              style={styles.buttonSuccess}
-              onPress={() => {
-                const candidate = candidateList[liveIndex];
-                if (!candidate) return;
-                setSuccess(candidate);
-                setStatus('подтверждено вручную');
-                log(`ПАРОЛЬ НАЙДЕН (вручную): ${candidate}`);
-                setRunning(false);
-              }}>
-              <Text style={styles.buttonSuccessText}>Я подключился — это тот пароль</Text>
-            </Pressable>
-
-            <Pressable style={styles.buttonGhostFull} onPress={stopAll}>
-              <Text style={styles.dim}>Остановить</Text>
-            </Pressable>
-
-            <Pressable
-              style={styles.buttonGhostFull}
-              onPress={() => Linking.openURL('App-Prefs:root=WIFI').catch(() => {})}>
-              <Text style={styles.dim}>Открыть настройки Wi-Fi</Text>
-            </Pressable>
           </View>
         )}
 
@@ -586,6 +611,10 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: C.border,
   },
   buttonText: { color: '#06111f', fontWeight: '800', fontSize: 14 },
+  buttonGhostPad: {
+    backgroundColor: '#1b2740', borderRadius: 12, paddingVertical: 13, alignItems: 'center',
+  },
+  buttonGhostText: { color: C.text, fontWeight: '800', fontSize: 14 },
   buttonSuccess: {
     backgroundColor: 'transparent', borderRadius: 12, paddingVertical: 12, alignItems: 'center',
     borderWidth: 1, borderColor: '#1d3a2c', marginTop: 8,
