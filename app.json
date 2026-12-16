@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "WiFi Priz",
+    "slug": "wifi-priz",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "scheme": "wifipriz",
+    "ios": {
+      "bundleIdentifier": "com.nazar.wifipriz",
+      "supportsTablet": true,
+      "buildNumber": "1",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Доступ к геопозиции нужен, чтобы iOS показал список Wi-Fi сетей рядом с тобой. Приложение не определяет твоё местоположение.",
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        },
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.nazar.wifipriz",
+      "permissions": []
+    },
+    "plugins": [],
+    "extra": {
+      "eas": {
+        "projectId": "3974d1ef-5fd0-4e48-801f-d1a800e6c6fa"
+      }
+    },
+    "owner": "impupd"
+  }
+}

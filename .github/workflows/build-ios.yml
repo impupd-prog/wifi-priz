@@ -1,0 +1,74 @@
+name: Build unsigned iOS .ipa
+
+# Сборка iOS-приложения в облаке GitHub Actions БЕЗ подписи Apple.
+# Результат — .ipa без сертификата; подпись делает Sideloadly на Windows.
+#
+# Запуск: Actions -> Build unsigned iOS .ipa -> Run workflow
+# Артефакт: wifi-priz-ipa (скачать .ipa)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    name: Build .ipa (unsigned)
+    runs-on: macos-14
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          npm ci || npm install
+
+      - name: Generate native iOS project
+        run: npx expo prebuild -p ios --no-install
+
+      - name: Install CocoaPods dependencies
+        run: |
+          cd ios
+          pod install
+          cd ..
+
+      - name: Compile app (no signing)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace ios/WiFiPriz.xcworkspace \
+            -scheme WiFiPriz \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios/build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            ENABLE_BITCODE=NO \
+            build | tee xcodebuild.log
+
+      - name: Package .ipa
+        run: |
+          set -e
+          APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)
+          echo "APP_PATH=$APP_PATH"
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          (cd Payload && zip -qry "../wifi-priz.ipa" .)
+          ls -la wifi-priz.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wifi-priz-ipa
+          path: wifi-priz.ipa
+          if-no-files-found: error
