@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 
-import WifiPriz, { CurrentNetwork, NearbyNetwork, PcapInfo } from './src/native';
+import WifiPriz, { CurrentNetwork, HAS_NATIVE, NearbyNetwork, PcapInfo } from './src/native';
 import { flatten, generateCandidates, CandidateBuckets } from './src/logic/candidates';
 import Ticker, { TickerHandle } from './src/ui/Ticker';
 
@@ -360,7 +360,11 @@ export default function App() {
             </Pressable>
 
             {networks.length === 0 && !scanning ? (
-              <Text style={styles.dim}>Пока пусто. Нужен доступ к геопозиции — iOS так прячет список сетей.</Text>
+              <Text style={styles.dim}>
+                {HAS_NATIVE
+                  ? 'Пока пусто. Нужен доступ к геопозиции — iOS так прячет список сетей.'
+                  : 'В Expo Go iOS не отдаёт список сетей. Впиши SSID вручную на вкладке «Перебор» — остальное работает.'}
+              </Text>
             ) : null}
 
             {networks.map((n, i) => (
@@ -411,6 +415,19 @@ export default function App() {
                 <Text style={styles.buttonText}>Следующий вариант</Text>
               </Pressable>
             </View>
+
+            <Pressable
+              style={styles.buttonSuccess}
+              onPress={() => {
+                const candidate = candidateList[liveIndex];
+                if (!candidate) return;
+                setSuccess(candidate);
+                setStatus('подтверждено вручную');
+                log(`ПАРОЛЬ НАЙДЕН (вручную): ${candidate}`);
+                setRunning(false);
+              }}>
+              <Text style={styles.buttonSuccessText}>Я подключился — это тот пароль</Text>
+            </Pressable>
 
             <Pressable style={styles.buttonGhostFull} onPress={stopAll}>
               <Text style={styles.dim}>Остановить</Text>
@@ -569,6 +586,11 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: C.border,
   },
   buttonText: { color: '#06111f', fontWeight: '800', fontSize: 14 },
+  buttonSuccess: {
+    backgroundColor: 'transparent', borderRadius: 12, paddingVertical: 12, alignItems: 'center',
+    borderWidth: 1, borderColor: '#1d3a2c', marginTop: 8,
+  },
+  buttonSuccessText: { color: '#22c55e', fontWeight: '800', fontSize: 13 },
   row: { flexDirection: 'row', gap: 10, marginTop: 4 },
   netRow: {
     flexDirection: 'row', alignItems: 'center', gap: 10,
